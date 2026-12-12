@@ -75,20 +75,38 @@ jobs:
   actionlint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+      - name: Select workflow files from the pull request
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          gh api --paginate --slurp "$endpoint/files?per_page=100" > "$RUNNER_TEMP/pages.json"
+          gh api "$endpoint" --jq '[.head.sha, .changed_files] | @tsv' > "$RUNNER_TEMP/summary"
+          read -r sha count < "$RUNNER_TEMP/summary"
+          test "$sha" = "$PR_HEAD"
+          jq -j --argjson count "$count" '
+            add // [] | if length != $count then error("Incomplete PR file list") else . end
+            | .[] | select(.status != "removed") | .filename
+            | select(test("^\\.github/workflows/[^/]+\\.ya?ml$")) | ., "\u0000"
+          ' "$RUNNER_TEMP/pages.json" > "$RUNNER_TEMP/paths"
+          if [[ -s "$RUNNER_TEMP/paths" ]]; then echo "lint=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.changes.outputs.lint == 'true'
         with:
-          fetch-depth: 2
+          ref: ${{ github.event.pull_request.head.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Check workflow syntax, scripts and GitHub Actions data flows
-        env:
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        if: steps.changes.outputs.lint == 'true'
         run: |
-          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
-          git diff --no-renames --diff-filter=ACMT --name-only -z HEAD^1 HEAD -- '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/paths"
           mapfile -d '' -t paths < "$RUNNER_TEMP/paths"
-          if (( ! ${#paths[@]} )); then echo "No workflow edits"; exit 0; fi
           curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tgz"
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
