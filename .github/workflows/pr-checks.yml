@@ -1,0 +1,100 @@
+name: PR checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pr-metadata:
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check title, size, hold markers and sensitive paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" > "$RUNNER_TEMP/pages.json"
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          pr = json.loads((tmp / "pr.json").read_bytes())
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["pull_request"]
+          files = [f["filename"] for page in json.loads((tmp / "pages.json").read_bytes()) for f in page]
+          if event["head"]["sha"] != pr["head"]["sha"] or len(files) != pr["changed_files"]:
+              raise SystemExit("Incomplete or stale PR file list")
+          if not re.match(r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([\w./-]+\))?!?: .+", pr["title"].strip()):
+              raise SystemExit("Use a conventional PR title")
+          if "do-not-merge" in {x["name"] for x in pr["labels"]} or re.search(r"(?im)^\s*[-*] \[x\] 시험용\(머지 금지\)", pr["body"] or ""):
+              raise SystemExit("Merge is on hold")
+          ref = pr["head"]["ref"]
+          docs = ref == "bot/auto-readme-update" and files == ["README.md"]
+          deps = ref.startswith("dependabot/") and all(f.endswith(("package.json", "package-lock.json")) for f in files)
+          if not (docs or deps) and (pr["additions"] + pr["deletions"] > 500 or len(files) > 50):
+              raise SystemExit("Split the PR into at most 500 changed lines and 50 files")
+          if any(re.search(r"(^|/)\.env(\.(?!example$|sample$|template$)|$)|(^|/)(\.secrets\.toml|id_rsa|\.npmrc)$|\.pem$", f) for f in files):
+              raise SystemExit("Sensitive file in the PR")
+          PY
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commits and the current contents of changed files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tgz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="$BASE..$HEAD"
+          mkdir "$RUNNER_TEMP/current"
+          git diff --no-renames --diff-filter=ACMT --name-only -z "$BASE...$HEAD" | git checkout-index -z --stdin --prefix="$RUNNER_TEMP/current/"
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --redact "$RUNNER_TEMP/current"
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Check workflow syntax, scripts and GitHub Actions data flows
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          git diff --no-renames --diff-filter=ACMT --name-only -z HEAD^1 HEAD -- '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/paths"
+          mapfile -d '' -t paths < "$RUNNER_TEMP/paths"
+          if (( ! ${#paths[@]} )); then echo "No workflow edits"; exit 0; fi
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tgz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -no-color "${paths[@]}"
+          curl -fsSL https://github.com/github/gh-aw/releases/download/v1.4.8/linux-amd64 -o "$RUNNER_TEMP/gh-aw"
+          echo "706ecc3eb412d19e0fa4059c87bf8e18c945e61d1e599792697e76886a567826  $RUNNER_TEMP/gh-aw" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/gh-aw"
+          rules=$("$RUNNER_TEMP/gh-aw" lint --list-rules 2>&1 | awk -F '\t' '$3 ~ /actions/ {print $1}' | paste -sd,)
+          "$RUNNER_TEMP/gh-aw" lint --rules "${rules:?No Actions rules found}" "${paths[@]}"
