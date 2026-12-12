@@ -20,12 +20,12 @@ permissions:
 
 jobs:
   build-and-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
           fetch-depth: 0
@@ -57,7 +57,7 @@ jobs:
           echo "name=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -126,19 +126,20 @@ jobs:
           test -f secui-gui-linux-x64.zip
 
       - name: Version-stamp the artifact filenames
+        env:
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
           cp dist/firewall-policy-automation.xlsm "firewall-policy-automation-${TAG}.xlsm"
           cp firewall-policy-automation-bundle.zip "firewall-policy-automation-${TAG}-bundle.zip"
           cp secui-cli-gui-release.zip "secui-cli-gui-${TAG}.zip"
           cp secui-gui-linux-x64.zip "secui-gui-linux-x64-${TAG}.zip"
-          ls -la firewall-policy-automation-${TAG}.xlsm firewall-policy-automation-${TAG}-bundle.zip secui-cli-gui-${TAG}.zip secui-gui-linux-x64-${TAG}.zip
+          ls -la -- "firewall-policy-automation-${TAG}.xlsm" "firewall-policy-automation-${TAG}-bundle.zip" "secui-cli-gui-${TAG}.zip" "secui-gui-linux-x64-${TAG}.zip"
 
       - name: Create / update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
           NOTES_FILE="$(mktemp)"
           cat > "$NOTES_FILE" <<'EOF'
           신청서 엑셀을 받아 경로탐색으로 `대상방화벽`을 산출하고 SECUI CLI를 생성하는 도구입니다.
@@ -202,7 +203,7 @@ jobs:
           fi
 
   build-standalone-windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     needs: build-and-release
     permissions:
       contents: write
@@ -211,7 +212,7 @@ jobs:
       QT_QPA_PLATFORM: "offscreen"
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
           fetch-depth: 0
@@ -243,7 +244,7 @@ jobs:
           echo "name=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -264,7 +265,8 @@ jobs:
       - name: Upload no-Python Windows GUI bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.name }}
         run: |
-          $tag = "${{ steps.tag.outputs.name }}"
+          $tag = $env:TAG
           Copy-Item secui-gui-windows-x64.zip "secui-gui-windows-x64-$tag.zip"
           gh release upload $tag "secui-gui-windows-x64-$tag.zip" --repo "${{ github.repository }}"
